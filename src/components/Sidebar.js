@@ -41,7 +41,7 @@ export default function Sidebar({ className, user, pathname, handleLogout }) {
             }`}
           >
             <Megaphone className="w-4 h-4 text-white" />
-            <span>Marketing Content</span>
+            <span>Content</span>
           </Link>
           
           <Link 

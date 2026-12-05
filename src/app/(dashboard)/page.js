@@ -617,9 +617,9 @@ export default function DashboardPage() {
       <div className="flex-1 overflow-y-auto flex flex-col">
         
         {/* Banners Area */}
-        <div className="px-8 pt-5 shrink-0 flex flex-col gap-3">
-          {/* Top Banner (Status Alert if offline/mock sandbox fallback is active) */}
-          {isUsingSandbox && (
+        {/* Top Banner (Status Alert if offline/mock sandbox fallback is active) */}
+        {isUsingSandbox && (
+          <div className="px-8 pt-5 shrink-0">
             <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs shadow-sm">
               <div className="flex items-center gap-2">
                 <WifiOff className="w-4 h-4 text-amber-600 shrink-0" />
@@ -636,81 +636,14 @@ export default function DashboardPage() {
                 Sandbox Mode
               </span>
             </div>
-          )}
-
-          {!isUsingSandbox && isSupabaseConfigured && (
-            <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs shadow-sm">
-              <div className="flex items-center gap-2">
-                <Database className="w-4 h-4 text-emerald-600" />
-                <span>Connected to database: <code className="bg-emerald-100/80 px-1.5 py-0.5 rounded font-mono text-[10px] text-emerald-950">{supabase.supabaseUrl || 'Supabase'}</code></span>
-              </div>
-              <span className="px-2 py-0.5 rounded bg-emerald-200 border border-emerald-300 text-[9px] font-bold uppercase tracking-wider text-emerald-950">
-                Live DB
-              </span>
-            </div>
-          )}
-        </div>
-
-        {/* 2. Metric stats cards grid */}
-        <section className="grid grid-cols-2 md:grid-cols-5 gap-4 px-8 pt-4 pb-1 shrink-0">
-          
-          <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3.5 shadow-sm hover:border-slate-300 transition-all select-none">
-            <div className="w-10 h-10 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-              <Layers className="w-5 h-5" />
-            </div>
-            <div className="flex flex-col">
-              <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">Total Projects</span>
-              <h3 className="text-xl font-black text-[#1F2937] leading-none mt-1">{stats.total}</h3>
-            </div>
           </div>
-
-          <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3.5 shadow-sm hover:border-slate-300 transition-all select-none">
-            <div className="w-10 h-10 rounded-lg bg-purple-50 text-purple-600 flex items-center justify-center shrink-0">
-              <Calendar className="w-5 h-5" />
-            </div>
-            <div className="flex flex-col">
-              <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">Planning Stages</span>
-              <h3 className="text-xl font-black text-[#1F2937] leading-none mt-1">{stats.planning}</h3>
-            </div>
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3.5 shadow-sm hover:border-slate-300 transition-all select-none">
-            <div className="w-10 h-10 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
-              <Film className="w-5 h-5" />
-            </div>
-            <div className="flex flex-col">
-              <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">In Production</span>
-              <h3 className="text-xl font-black text-[#1F2937] leading-none mt-1">{stats.production}</h3>
-            </div>
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3.5 shadow-sm hover:border-slate-300 transition-all select-none">
-            <div className="w-10 h-10 rounded-lg bg-cyan-50 text-cyan-600 flex items-center justify-center shrink-0">
-              <TrendingUp className="w-5 h-5" />
-            </div>
-            <div className="flex flex-col">
-              <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">Post-Production</span>
-              <h3 className="text-xl font-black text-[#1F2937] leading-none mt-1">{stats.postProduction}</h3>
-            </div>
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-3.5 shadow-sm hover:border-slate-300 transition-all select-none">
-            <div className="w-10 h-10 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-              <CheckCircle className="w-5 h-5" />
-            </div>
-            <div className="flex flex-col">
-              <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">Published</span>
-              <h3 className="text-xl font-black text-[#1F2937] leading-none mt-1 text-emerald-600">{stats.published}</h3>
-            </div>
-          </div>
-
-        </section>
+        )}
 
         {/* 3. Kanban Board Workspace */}
         <div className="flex-1 overflow-x-auto px-8 pb-8 pt-4">
           <div 
             className="flex gap-4 items-start pb-2"
-            style={{ minWidth: `${(stages.length + (isAdmin ? 1 : 0)) * 296 + 32}px` }}
+            style={{ minWidth: `${stages.length * 296 + 32}px` }}
           >
             {isLoading ? (
               <div className="flex-grow flex flex-col items-center justify-center gap-3 text-slate-600 h-full bg-white border border-slate-200 rounded-2xl shadow-sm">
@@ -753,24 +686,7 @@ export default function DashboardPage() {
               })
             )}
 
-            {/* "+ Add Stage" Column for Admins */}
-            {!isLoading && isAdmin && (
-              <div className="flex flex-col flex-1 min-w-[280px] max-w-[350px] rounded-2xl border-2 border-dashed border-slate-300 hover:border-[#109FC6] bg-slate-50/40 hover:bg-[#109FC6]/5 p-6 transition-all duration-300 shadow-inner flex items-center justify-center text-center group select-none shrink-0 min-h-[300px]">
-                <button
-                  type="button"
-                  onClick={handleCreateStageClick}
-                  className="flex flex-col items-center gap-2.5 text-[#109FC6] hover:text-[#0d83a4] transition cursor-pointer"
-                >
-                  <div className="w-10 h-10 rounded-full bg-white border border-[#109FC6]/30 group-hover:border-[#109FC6] group-hover:scale-105 flex items-center justify-center shadow-sm transition-all duration-300">
-                    <Plus className="w-5 h-5" />
-                  </div>
-                  <div className="flex flex-col gap-0.5">
-                    <span className="font-bold text-xs uppercase tracking-wider">Add Stage</span>
-                    <span className="text-[10px] text-slate-500 font-medium">Create a new workflow column</span>
-                  </div>
-                </button>
-              </div>
-            )}
+
           </div>
         </div>
 

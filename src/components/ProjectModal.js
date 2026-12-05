@@ -623,7 +623,8 @@ export default function ProjectModal({ isOpen, onClose, project, initialStatus, 
             return {
               ...req,
               url: publicUrl,
-              status: 'Uploaded'
+              status: 'Uploaded',
+              uploadedAt: new Date().toISOString()
             };
           }
         }
@@ -776,7 +777,9 @@ export default function ProjectModal({ isOpen, onClose, project, initialStatus, 
           return {
             ...req,
             url: value,
-            status: value ? 'Uploaded' : 'Pending'
+            status: value ? 'Uploaded' : 'Pending',
+            // New link -> record when it was added
+            uploadedAt: value && value !== req.url ? new Date().toISOString() : req.uploadedAt
           };
         }
         return req;
@@ -2940,6 +2943,9 @@ export default function ProjectModal({ isOpen, onClose, project, initialStatus, 
                               <video
                                 src={req.url}
                                 controls
+                                playsInline
+                                preload="metadata"
+                                poster={req.thumbnailUrl || undefined}
                                 className="w-full h-auto max-h-64 rounded-lg border border-slate-200 bg-slate-950 shrink-0"
                               />
                               <div className="flex items-center justify-between gap-3">

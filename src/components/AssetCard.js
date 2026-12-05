@@ -1,6 +1,14 @@
 import React, { useState, useRef } from 'react';
 import { Trash2, RotateCcw, Play } from 'lucide-react';
 
+// Pause every <video> on the page except `except` (pass nothing to pause all).
+export const pauseAllVideos = (except) => {
+  if (typeof document === 'undefined') return;
+  document.querySelectorAll('video').forEach((video) => {
+    if (video !== except && !video.paused) video.pause();
+  });
+};
+
 const parseAspectRatio = (specs) => {
   if (!specs) return null;
   const s = specs.toLowerCase().trim();
@@ -45,7 +53,9 @@ export default function AssetCard({
   handleDeleteAssetRequirement,
   onUploadEdit,
   onApprove,
-  onUnapprove
+  onUnapprove,
+  setPublishingModalAssetId,
+  pendingPublishCount = 0
 }) {
   const isImage = req.type === 'Image';
   const isUploaded = req.status === 'Uploaded' || !!req.url;
@@ -68,11 +78,11 @@ export default function AssetCard({
   };
 
   return (
-    <div className={`border border-slate-200 rounded-xl p-5 bg-white shadow-sm flex flex-col gap-4 relative hover:shadow-md transition-shadow duration-200 break-inside-avoid h-fit ${isMarketingView ? 'mb-6' : 'mb-4'}`}>
+    <div className={`border border-slate-200 rounded-xl bg-white shadow-sm flex flex-col relative hover:shadow-md transition-shadow duration-200 break-inside-avoid h-fit ${isMarketingView ? 'p-3 gap-2 mb-3' : 'p-5 gap-4 mb-4'}`}>
 
       {/* Marketing Project Context Header */}
-      {isMarketingView && (projectName || teacherName) && (
-        <div className="flex flex-col gap-1 pb-3 border-b border-slate-100 mb-1">
+      {isMarketingView && projectName && (
+        <div className="flex flex-col pb-2 border-b border-slate-100">
           {projectName && (
             <div className="flex items-center justify-between gap-2">
               <span className="text-[10px] font-black uppercase text-slate-700 truncate">
@@ -85,26 +95,21 @@ export default function AssetCard({
               )}
             </div>
           )}
-          {teacherName && (
-            <span className="text-[9px] text-slate-500 font-semibold">
-              Teacher: {teacherName}
-            </span>
-          )}
         </div>
       )}
 
       {/* Card Header (without tags) */}
-      <div className="flex flex-col gap-2 pr-8">
+      <div className={`flex flex-col ${isMarketingView ? '' : 'gap-2 pr-8'}`}>
         <h5 className="font-bold text-sm text-[#1F2937] leading-snug">
           {req.title}
         </h5>
 
-        {req.specs && (
+        {!isMarketingView && req.specs && (
           <span className="text-[10px] font-bold text-[#109FC6]">
             Specs: {req.specs}
           </span>
         )}
-        {req.description && (
+        {!isMarketingView && req.description && (
           <p className="text-[11px] text-slate-500 pl-0.5 mt-0.5">
             {req.description}
           </p>
@@ -139,7 +144,7 @@ export default function AssetCard({
       {isUploaded ? (
         isApproved ? (
           /* Approved / Delivered view */
-          <div className="pt-3 border-t border-slate-100 flex flex-col gap-3">
+          <div className={`flex flex-col ${isMarketingView ? 'gap-2' : 'pt-3 border-t border-slate-100 gap-3'}`}>
             {isImage ? (
               <img
                 src={req.url}
@@ -148,26 +153,21 @@ export default function AssetCard({
                 style={isMarketingView ? { height: 'auto', objectFit: 'contain' } : { aspectRatio: parsedRatio || '16/9' }}
               />
             ) : isMarketingView ? (
-              <div className="relative w-full rounded-xl overflow-hidden border border-slate-200 bg-slate-950 group cursor-pointer shrink-0">
+              <div className="relative w-full rounded-xl overflow-hidden border border-slate-200 bg-slate-950 group shrink-0">
                 <video
                   ref={videoRef}
                   src={req.url}
-                  controls={isPlaying}
-                  onClick={handlePlayClick}
-                  onPlay={() => setIsPlaying(true)}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  poster={req.thumbnailUrl || undefined}
+                  onPlay={(e) => {
+                    pauseAllVideos(e.currentTarget);
+                    setIsPlaying(true);
+                  }}
                   onPause={() => setIsPlaying(false)}
                   className="w-full h-auto object-contain block rounded-xl"
                 />
-                {!isPlaying && (
-                  <div 
-                    onClick={handlePlayClick}
-                    className="absolute inset-0 flex items-center justify-center bg-black/25 group-hover:bg-black/45 transition-all duration-300 rounded-xl"
-                  >
-                    <div className="w-12 h-12 rounded-full bg-white/90 hover:bg-white text-[#109FC6] flex items-center justify-center shadow-lg transform group-hover:scale-110 transition-transform duration-300">
-                      <Play className="w-5 h-5 fill-[#109FC6] translate-x-0.5" />
-                    </div>
-                  </div>
-                )}
               </div>
             ) : req.thumbnailUrl ? (
               <img
@@ -190,9 +190,27 @@ export default function AssetCard({
               <button
                 type="button"
                 onClick={() => onUploadEdit(isMarketingView ? req : req)}
-                className="w-full py-2.5 bg-[#109FC6] hover:bg-[#0d82a2] text-white text-xs font-bold uppercase tracking-wider rounded-xl transition shadow-sm cursor-pointer"
+                className={`w-full ${isMarketingView ? 'py-2 rounded-lg' : 'py-2.5 rounded-xl'} bg-[#109FC6] hover:bg-[#0d82a2] text-white text-xs font-bold uppercase tracking-wider transition shadow-sm cursor-pointer`}
               >
                 {isMarketingView ? 'VIEW ASSET' : 'View Asset Details'}
+              </button>
+            )}
+
+            {isMarketingView && setPublishingModalAssetId && (
+              <button
+                type="button"
+                onClick={() => {
+                  pauseAllVideos();
+                  setPublishingModalAssetId(req);
+                }}
+                className="-mt-1 w-full py-1.5 rounded-lg border border-[#109FC6]/40 bg-white hover:bg-[#109FC6]/10 text-[#109FC6] text-[10px] font-bold uppercase tracking-wider transition cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                <span>Manage Publishing</span>
+                {pendingPublishCount > 0 && (
+                  <span className="bg-orange-500 text-white text-[8px] font-black px-1.5 py-px rounded-full leading-tight">
+                    {pendingPublishCount} Pending
+                  </span>
+                )}
               </button>
             )}
           </div>
@@ -240,7 +258,7 @@ export default function AssetCard({
               {onUploadEdit && (
                 <button
                   type="button"
-                  onClick={() => onUploadEdit(isMarketingView ? req.id : req)}
+                  onClick={() => onUploadEdit(req)}
                   className="w-full py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 text-xs font-bold uppercase tracking-wider rounded-xl transition cursor-pointer"
                 >
                   Upload / Edit Details
@@ -267,7 +285,7 @@ export default function AssetCard({
           {onUploadEdit && (
             <button
               type="button"
-              onClick={() => onUploadEdit(isMarketingView ? req.id : req)}
+              onClick={() => onUploadEdit(req)}
               className="w-full py-2.5 bg-[#109FC6] hover:bg-[#0d82a2] text-white text-xs font-bold uppercase tracking-wider rounded-xl transition shadow-sm cursor-pointer"
             >
               Upload / Edit Asset

@@ -1,26 +1,135 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { useAuth } from '@/lib/AuthContext';
-import AssetCard from '@/components/AssetCard';
+import AssetCard, { pauseAllVideos } from '@/components/AssetCard';
 import { Megaphone, RefreshCw, X, Download, ExternalLink, Pencil } from 'lucide-react';
+
+// Publishing platforms (order drives the dropdown and the 3x2 pending grid)
+const PLATFORMS = [
+  { key: 'pensala', label: 'Pensala Web', mark: 'P', color: '#109FC6', boostable: false },
+  { key: 'facebook', label: 'Facebook', mark: 'f', color: '#1877F2', boostable: true },
+  { key: 'youtube', label: 'YouTube', mark: '▶', color: '#FF0000', boostable: true },
+  { key: 'instagram', label: 'Instagram', mark: 'IG', color: '#E1306C', boostable: true },
+  { key: 'tiktok', label: 'TikTok', mark: '♪', color: '#111827', boostable: true },
+  { key: 'linkedin', label: 'LinkedIn', mark: 'in', color: '#0A66C2', boostable: true }
+];
+const PLATFORM_KEYS = PLATFORMS.map(p => p.key);
+
+// A platform counts as published as soon as its URL or Post/Video ID is non-empty (trimmed).
+// Shape (same for all 6 platforms): asset.publishing[platform] = { url, id, boosted }
+const isPlatformPublished = (asset, platform) => {
+  const entry = asset?.publishing?.[platform];
+  return !!((entry?.url && String(entry.url).trim()) || (entry?.id && String(entry.id).trim()));
+};
+const isPlatformBoosted = (asset, platform) => asset?.publishing?.[platform]?.boosted === true;
+const countPendingPlatforms = (asset) => PLATFORM_KEYS.filter(p => !isPlatformPublished(asset, p)).length;
+
+// Requirement IDs are only unique within a project, so assets are always matched by both IDs
+const isSameAsset = (asset, projectId, assetId) =>
+  !!asset && asset.projectId === projectId && asset.id === assetId;
+
+// Newest-first sort key: uploadedAt -> 13-digit ms timestamp in the file name -> project stage_updated_at
+const toTime = (value) => {
+  const t = value ? new Date(value).getTime() : NaN;
+  return Number.isNaN(t) ? 0 : t;
+};
+const getAssetSortTime = (asset) => {
+  const uploaded = toTime(asset.uploadedAt);
+  if (uploaded) return uploaded;
+  const fileName = String(asset.url || '').split(/[?#]/)[0].split('/').pop();
+  const match = fileName.match(/(?:^|[^\d])(1[5-9]\d{11}|2\d{12})(?=[^\d]|$)/);
+  if (match) return Number(match[1]);
+  return toTime(asset.stageUpdatedAt);
+};
+
+// Card column count, matching the previous md/lg/xl breakpoints (1 / 2 / 3 / 4 columns)
+const COLUMN_QUERIES = [
+  ['(min-width: 1280px)', 4],
+  ['(min-width: 1024px)', 3],
+  ['(min-width: 768px)', 2]
+];
+const subscribeToColumns = (onChange) => {
+  const lists = COLUMN_QUERIES.map(([q]) => window.matchMedia(q));
+  lists.forEach(l => l.addEventListener('change', onChange));
+  return () => lists.forEach(l => l.removeEventListener('change', onChange));
+};
+const getColumnCount = () => COLUMN_QUERIES.find(([q]) => window.matchMedia(q).matches)?.[1] || 1;
+const getServerColumnCount = () => 4;
+
+// Compact segmented toggle used in the command bar
+function SegmentedFilter({ label, value, onChange, options, title }) {
+  return (
+    <div className="flex items-center gap-2" title={title}>
+      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{label}</span>
+      <div className="flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200">
+        {options.map(opt => (
+          <button
+            key={opt.value}
+            type="button"
+            onClick={() => onChange(opt.value)}
+            className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wide transition cursor-pointer select-none ${
+              value === opt.value
+                ? 'bg-white text-[#109FC6] shadow-sm'
+                : 'text-slate-500 hover:text-[#023A51]'
+            }`}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export default function MarketingContentPage() {
   const { profile } = useAuth();
   const isAdmin = profile?.role?.toLowerCase() === 'admin';
 
-  const [projects, setProjects] = useState([]);
+  const [items, setItems] = useState([]);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
-  const [showOnlyPending, setShowOnlyPending] = useState(false);
+  const [fetchError, setFetchError] = useState(null);
+  const pageRef = useRef(1);
+  const [teacherFilter, setTeacherFilter] = useState('all');
+  const [platformFilter, setPlatformFilter] = useState('all');
+  const [publishFilter, setPublishFilter] = useState('all'); // 'all' | 'pending' | 'published'
+  const [boostFilter, setBoostFilter] = useState('all'); // 'all' | 'boosted' | 'not_boosted'
   const [searchQuery, setSearchQuery] = useState('');
-  const [publishingModalAssetId, setPublishingModalAssetId] = useState(null);
+  // Publishing modal: target is { projectId, assetId }; edits go to a local draft until Save & Close
+  const [publishingTarget, setPublishingTarget] = useState(null);
+  const [publishingDraft, setPublishingDraft] = useState({});
+  const [isSavingPublishing, setIsSavingPublishing] = useState(false);
+  const [publishingSaveError, setPublishingSaveError] = useState(null);
   const [isUploading, setIsUploading] = useState(false);
   const [selectedAssetForDetails, setSelectedAssetForDetails] = useState(null);
   const [isAutoPublishing, setIsAutoPublishing] = useState(false);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [editedTitle, setEditedTitle] = useState('');
   const [isUpdatingTitle, setIsUpdatingTitle] = useState(false);
+
+  const projects = items;
+  const setProjects = setItems;
+
+  // Stop any background video/audio before showing a modal
+  const openAssetDetails = (asset) => {
+    pauseAllVideos();
+    setSelectedAssetForDetails(asset);
+  };
+  const openPublishingModal = (asset) => {
+    if (!asset) return;
+    pauseAllVideos();
+    setPublishingTarget({ projectId: asset.projectId, assetId: asset.id });
+    setPublishingDraft(JSON.parse(JSON.stringify(asset.publishing || {})));
+    setPublishingSaveError(null);
+  };
+  const closePublishingModal = () => {
+    setPublishingTarget(null);
+    setPublishingDraft({});
+    setPublishingSaveError(null);
+  };
 
   useEffect(() => {
     if (selectedAssetForDetails) {
@@ -29,17 +138,52 @@ export default function MarketingContentPage() {
     }
   }, [selectedAssetForDetails]);
 
-  // Fetch projects from supabase
-  const fetchProjects = async () => {
+  // Fetch projects from supabase with pagination (12 items per page)
+  const fetchProjects = async (pageNumber = 1) => {
     setIsLoading(true);
+    setFetchError(null);
     try {
+      const from = (pageNumber - 1) * 12;
+      const to = from + 11;
+
+      // Stable ordering so rows don't shift between pages after an update
       const { data, error } = await supabase
         .from('content_projects')
-        .select('*');
+        .select('*')
+        .order('id', { ascending: true })
+        .range(from, to);
 
       if (error) throw error;
-      setProjects(data || []);
+
+      const fetchedCount = data?.length || 0;
+
+      setItems(prev => {
+        if (pageNumber === 1) {
+          return data || [];
+        } else {
+          const combined = [...prev, ...(data || [])];
+          const unique = combined.filter((item, index, self) => 
+            self.findIndex(i => i.id === item.id) === index
+          );
+          return unique;
+        }
+      });
+
+      setPage(pageNumber);
+      
+      if (fetchedCount < 12) {
+        setHasMore(false);
+      } else {
+        setHasMore(true);
+      }
     } catch (err) {
+      if (isSupabaseConfigured) {
+        // Never replace live data with the local cache: keep what's loaded and show the error
+        console.error('Failed to load marketing projects from Supabase:', err);
+        setFetchError(err?.message || 'Unknown error');
+        return;
+      }
+      // Local mock mode only (no Supabase credentials)
       console.error('Fetch failed, loading mock projects:', err);
       if (typeof window !== 'undefined') {
         const val = localStorage.getItem('mock_content_projects');
@@ -52,7 +196,29 @@ export default function MarketingContentPage() {
           }
         }
         if (parsed) {
-          setProjects(parsed);
+          const from = (pageNumber - 1) * 12;
+          const to = from + 12;
+          const paginatedMock = parsed.slice(from, to);
+
+          setItems(prev => {
+            if (pageNumber === 1) {
+              return paginatedMock;
+            } else {
+              const combined = [...prev, ...paginatedMock];
+              const unique = combined.filter((item, index, self) => 
+                self.findIndex(i => i.id === item.id) === index
+              );
+              return unique;
+            }
+          });
+
+          setPage(pageNumber);
+
+          if (paginatedMock.length < 12) {
+            setHasMore(false);
+          } else {
+            setHasMore(true);
+          }
         } else {
           // Initialize mock if none exists
           const initial = [
@@ -99,7 +265,8 @@ export default function MarketingContentPage() {
             }
           ];
           localStorage.setItem('mock_content_projects', JSON.stringify(initial));
-          setProjects(initial);
+          setItems(initial);
+          setHasMore(false);
         }
       }
     } finally {
@@ -108,14 +275,23 @@ export default function MarketingContentPage() {
   };
 
   useEffect(() => {
-    fetchProjects();
+    pageRef.current = page;
+  }, [page]);
 
-    if (typeof window !== 'undefined') {
+  // Initial load only. "Load More" calls fetchProjects(page + 1) directly and appends.
+  useEffect(() => {
+    fetchProjects(1);
+
+    // Cross-tab sync from the local mock DB; ignored when Supabase is configured
+    if (typeof window !== 'undefined' && !isSupabaseConfigured) {
       const handleSync = () => {
         const val = localStorage.getItem('mock_content_projects');
         if (val) {
           try {
-            setProjects(JSON.parse(val));
+            const parsed = JSON.parse(val);
+            if (Array.isArray(parsed)) {
+              setItems(parsed.slice(0, pageRef.current * 12));
+            }
           } catch (e) {
             console.error('Failed to parse sync mock_content_projects:', e);
           }
@@ -126,74 +302,64 @@ export default function MarketingContentPage() {
     }
   }, []);
 
-  // Update target project requirements inside list and database
-  const updateProjectRequirements = async (projectId, updateFn) => {
+  // Update one asset (matched by projectId + assetId) inside its project, locally and in Supabase
+  const updateProjectRequirements = async (projectId, assetId, updateFn) => {
     const projectToUpdate = projects.find(p => p.id === projectId);
     if (!projectToUpdate) return;
 
-    const updatedRequirements = (projectToUpdate.asset_requirements || []).map(updateFn);
+    const updatedRequirements = (projectToUpdate.asset_requirements || []).map(req =>
+      req.id === assetId ? updateFn(req) : req
+    );
 
     try {
       // Optimistic state update
-      setProjects(prev => prev.map(p => {
-        if (p.id === projectId) {
-          return {
-            ...p,
-            asset_requirements: updatedRequirements
-          };
-        }
-        return p;
-      }));
+      setProjects(prev => prev.map(p =>
+        p.id === projectId ? { ...p, asset_requirements: updatedRequirements } : p
+      ));
 
       // Supabase update
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from('content_projects')
         .update({ asset_requirements: updatedRequirements })
-        .eq('id', projectId);
+        .eq('id', projectId)
+        .select('id');
 
       if (error) throw error;
+      if (!data || data.length === 0) {
+        throw new Error('No rows were updated. You may not have permission to edit this project.');
+      }
     } catch (err) {
       console.error('Failed to update asset requirements:', err);
       alert('Error updating asset: ' + err.message);
-      fetchProjects();
+      fetchProjects(1);
     }
   };
 
-  // Helper actions mapped to AssetCard
-  const handleUpdateAssetStaffNote = (requirementId, value) => {
-    const asset = allAssets.find(a => a.id === requirementId);
-    if (!asset) return;
-    updateProjectRequirements(asset.projectId, (req) => {
-      if (req.id === requirementId) {
-        return { ...req, staff_note: value };
-      }
-      return req;
-    });
+  // Helper actions mapped to AssetCard (all matched by projectId + assetId)
+  const handleUpdateAssetStaffNote = (projectId, assetId, value) => {
+    updateProjectRequirements(projectId, assetId, (req) => ({ ...req, staff_note: value }));
   };
 
-  const handleUpdateAssetVideoUrl = (requirementId, value) => {
-    const asset = allAssets.find(a => a.id === requirementId);
-    if (!asset) return;
-    updateProjectRequirements(asset.projectId, (req) => {
-      if (req.id === requirementId) {
-        return { ...req, url: value, status: value ? 'Uploaded' : 'Pending' };
-      }
-      return req;
-    });
+  const handleUpdateAssetVideoUrl = (projectId, assetId, value) => {
+    updateProjectRequirements(projectId, assetId, (req) => ({
+      ...req,
+      url: value,
+      status: value ? 'Uploaded' : 'Pending',
+      // New link -> record when it was added
+      uploadedAt: value && value !== req.url ? new Date().toISOString() : req.uploadedAt
+    }));
   };
 
-  const handleUploadAsset = async (requirementId, file, isThumbnail = false) => {
+  const handleUploadAsset = async (projectId, assetId, file, isThumbnail = false) => {
     if (!file) return;
-    const asset = allAssets.find(a => a.id === requirementId);
-    if (!asset) return;
+    if (!allAssets.some(a => isSameAsset(a, projectId, assetId))) return;
 
     setIsUploading(true);
     try {
-      const projectId = asset.projectId;
       const fileExt = file.name.split('.').pop();
       const uniqueId = Math.random().toString(36).substring(2, 6);
       const suffix = isThumbnail ? '_thumb_' : '';
-      const filePath = `projects/${projectId}/${requirementId}${suffix}_${Date.now()}_${uniqueId}.${fileExt}`;
+      const filePath = `projects/${projectId}/${assetId}${suffix}_${Date.now()}_${uniqueId}.${fileExt}`;
 
       const { error: uploadError } = await supabase.storage
         .from('project-assets')
@@ -210,16 +376,11 @@ export default function MarketingContentPage() {
 
       const publicUrl = urlData.publicUrl;
 
-      await updateProjectRequirements(projectId, (req) => {
-        if (req.id === requirementId) {
-          if (isThumbnail) {
-            return { ...req, thumbnailUrl: publicUrl };
-          } else {
-            return { ...req, url: publicUrl, status: 'Uploaded' };
-          }
-        }
-        return req;
-      });
+      await updateProjectRequirements(projectId, assetId, (req) =>
+        isThumbnail
+          ? { ...req, thumbnailUrl: publicUrl }
+          : { ...req, url: publicUrl, status: 'Uploaded', uploadedAt: new Date().toISOString() }
+      );
     } catch (err) {
       console.error('Error uploading asset:', err);
       alert('Upload failed: ' + (err.message || err));
@@ -228,26 +389,12 @@ export default function MarketingContentPage() {
     }
   };
 
-  const handleDeleteAssetFile = (requirementId) => {
-    const asset = allAssets.find(a => a.id === requirementId);
-    if (!asset) return;
-    updateProjectRequirements(asset.projectId, (req) => {
-      if (req.id === requirementId) {
-        return { ...req, url: '', status: 'Pending' };
-      }
-      return req;
-    });
+  const handleDeleteAssetFile = (projectId, assetId) => {
+    updateProjectRequirements(projectId, assetId, (req) => ({ ...req, url: '', status: 'Pending' }));
   };
 
-  const handleDeleteAssetThumbnail = (requirementId) => {
-    const asset = allAssets.find(a => a.id === requirementId);
-    if (!asset) return;
-    updateProjectRequirements(asset.projectId, (req) => {
-      if (req.id === requirementId) {
-        return { ...req, thumbnailUrl: '' };
-      }
-      return req;
-    });
+  const handleDeleteAssetThumbnail = (projectId, assetId) => {
+    updateProjectRequirements(projectId, assetId, (req) => ({ ...req, thumbnailUrl: '' }));
   };
 
   const handleUpdateTitle = async (newTitle) => {
@@ -341,58 +488,93 @@ export default function MarketingContentPage() {
     }
   };
 
-  const handleUpdateAssetPublishing = (requirementId, platform, field, value) => {
-    const asset = allAssets.find(a => a.id === requirementId);
-    if (!asset) return;
-    updateProjectRequirements(asset.projectId, (req) => {
-      if (req.id === requirementId) {
-        const currentPublishing = req.publishing || {};
-        const currentPlatform = currentPublishing[platform] || {};
-        return {
-          ...req,
-          publishing: {
-            ...currentPublishing,
-            [platform]: {
-              ...currentPlatform,
-              [field]: value
-            }
-          }
-        };
-      }
-      return req;
-    });
+  // Edit a single field in the publishing draft (no network call per keystroke)
+  const updatePublishingDraft = (platform, field, value) => {
+    setPublishingDraft(prev => ({
+      ...prev,
+      [platform]: { ...(prev?.[platform] || {}), [field]: value }
+    }));
   };
 
-  const handleDeleteAssetRequirement = async (requirementId) => {
-    const asset = allAssets.find(a => a.id === requirementId);
-    if (!asset) return;
-    const projectId = asset.projectId;
+  // Save & Close: one Supabase write for the exact project + asset, then update local state
+  const handleSavePublishing = async () => {
+    if (!publishingTarget) return;
+    const { projectId, assetId } = publishingTarget;
+    const project = projects.find(p => p.id === projectId);
+    if (!project) {
+      setPublishingSaveError('Could not find this asset\'s project. Refresh and try again.');
+      return;
+    }
+
+    // Trim text fields before saving
+    const cleanedPublishing = {};
+    Object.entries(publishingDraft || {}).forEach(([platform, entry]) => {
+      const next = { ...(entry || {}) };
+      if (typeof next.url === 'string') next.url = next.url.trim();
+      if (typeof next.id === 'string') next.id = next.id.trim();
+      cleanedPublishing[platform] = next;
+    });
+
+    const updatedRequirements = (project.asset_requirements || []).map(r =>
+      r.id === assetId ? { ...r, publishing: cleanedPublishing } : r
+    );
+
+    setIsSavingPublishing(true);
+    setPublishingSaveError(null);
+    try {
+      const { data, error } = await supabase
+        .from('content_projects')
+        .update({ asset_requirements: updatedRequirements })
+        .eq('id', projectId)
+        .select('id');
+
+      if (error) throw error;
+      // Supabase returns no error when RLS blocks an update, just zero rows
+      if (!data || data.length === 0) {
+        throw new Error('No rows were updated. You may not have permission to edit this project.');
+      }
+
+      // Update local state immediately so badges, counts and filters recalculate
+      setProjects(prev => prev.map(p =>
+        p.id === projectId ? { ...p, asset_requirements: updatedRequirements } : p
+      ));
+      setSelectedAssetForDetails(prev =>
+        isSameAsset(prev, projectId, assetId) ? { ...prev, publishing: cleanedPublishing } : prev
+      );
+      closePublishingModal();
+    } catch (err) {
+      console.error('Failed to save publishing details:', err);
+      setPublishingSaveError(err?.message || 'Failed to save publishing details.');
+    } finally {
+      setIsSavingPublishing(false);
+    }
+  };
+
+  const handleDeleteAssetRequirement = async (projectId, assetId) => {
     const projectToUpdate = projects.find(p => p.id === projectId);
     if (!projectToUpdate) return;
 
-    const updatedRequirements = (projectToUpdate.asset_requirements || []).filter(req => req.id !== requirementId);
+    const updatedRequirements = (projectToUpdate.asset_requirements || []).filter(req => req.id !== assetId);
 
     try {
-      setProjects(prev => prev.map(p => {
-        if (p.id === projectId) {
-          return {
-            ...p,
-            asset_requirements: updatedRequirements
-          };
-        }
-        return p;
-      }));
+      setProjects(prev => prev.map(p =>
+        p.id === projectId ? { ...p, asset_requirements: updatedRequirements } : p
+      ));
 
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from('content_projects')
         .update({ asset_requirements: updatedRequirements })
-        .eq('id', projectId);
+        .eq('id', projectId)
+        .select('id');
 
       if (error) throw error;
+      if (!data || data.length === 0) {
+        throw new Error('No rows were updated. You may not have permission to edit this project.');
+      }
     } catch (err) {
       console.error('Failed to delete asset requirement:', err);
       alert('Error: ' + err.message);
-      fetchProjects();
+      fetchProjects(1);
     }
   };
 
@@ -434,7 +616,8 @@ export default function MarketingContentPage() {
             projectName: project.project_name,
             courseName: project.course_name || null,
             teacherName: project.teacher_name,
-            projectStatus: project.current_status
+            projectStatus: project.current_status,
+            stageUpdatedAt: project.stage_updated_at || null
           });
         }
       });
@@ -442,36 +625,92 @@ export default function MarketingContentPage() {
     return list;
   }, [projects]);
 
-  // Compute filtered assets list based on toggle filter and pending publishing count
-  const displayedAssets = useMemo(() => {
-    return allAssets.filter(asset => {
-      // Search Query filter (checks project name, teacher name, and requirement title)
-      if (searchQuery.trim() !== '') {
-        const query = searchQuery.toLowerCase();
-        const matchProject = (asset.projectName || '').toLowerCase().includes(query);
-        const matchTeacher = (asset.teacherName || '').toLowerCase().includes(query);
-        const matchTitle = (asset.title || '').toLowerCase().includes(query);
-        if (!matchProject && !matchTeacher && !matchTitle) {
-          return false;
-        }
-      }
+  // Teacher dropdown options from loaded assets
+  // (derived values below are cheap, so they're computed per render rather than memoized)
+  const teacherOptions = [...new Set(
+    allAssets.map(asset => (asset.teacherName || '').trim()).filter(Boolean)
+  )].sort((a, b) => a.localeCompare(b));
 
-      // Pending publishes toggle filter
-      if (showOnlyPending) {
-        const platforms = ['pensala', 'facebook', 'youtube', 'instagram', 'tiktok', 'linkedin'];
-        const pendingCount = platforms.reduce((acc, platform) => {
-          const url = asset.publishing?.[platform]?.url;
-          if (!url || !url.trim()) {
-            return acc + 1;
-          }
-          return acc;
-        }, 0);
-        if (pendingCount === 0) return false;
-      }
+  // Teacher + search context (drives the platform cards and the final list)
+  const query = searchQuery.trim().toLowerCase();
+  const contextAssets = allAssets.filter(asset => {
+    if (teacherFilter !== 'all' && (asset.teacherName || '').trim() !== teacherFilter) return false;
+    if (query) {
+      const matchProject = (asset.projectName || '').toLowerCase().includes(query);
+      const matchTeacher = (asset.teacherName || '').toLowerCase().includes(query);
+      const matchTitle = (asset.title || '').toLowerCase().includes(query);
+      if (!matchProject && !matchTeacher && !matchTitle) return false;
+    }
+    return true;
+  });
 
-      return true;
-    });
-  }, [allAssets, showOnlyPending, searchQuery]);
+  // Per platform: Publish Pending = not published; Boost Pending = published but not boosted
+  const platformStats = Object.fromEntries(
+    PLATFORMS.map(({ key, boostable }) => [key, {
+      publishPending: contextAssets.filter(asset => !isPlatformPublished(asset, key)).length,
+      boostPending: boostable
+        ? contextAssets.filter(asset => isPlatformPublished(asset, key) && !isPlatformBoosted(asset, key)).length
+        : 0
+    }])
+  );
+
+  // Final list: context + publish status + boosted status.
+  // A selected platform (via the cards) scopes the publish/boost checks to that platform;
+  // with no platform selected, Pending = still pending on at least one platform,
+  // Published = live on at least one platform, Boosted = boosted on at least one platform.
+  const scope = platformFilter === 'all' ? PLATFORM_KEYS : [platformFilter];
+
+  const displayedAssets = contextAssets.filter(asset => {
+    if (publishFilter === 'pending' && !scope.some(p => !isPlatformPublished(asset, p))) return false;
+    if (publishFilter === 'published' && !scope.some(p => isPlatformPublished(asset, p))) return false;
+
+    const boosted = scope.some(p => isPlatformBoosted(asset, p));
+    if (boostFilter === 'boosted' && !boosted) return false;
+    if (boostFilter === 'not_boosted' && boosted) return false;
+
+    return true;
+  });
+
+  // Newest uploads first (Array.prototype.sort is stable, so ties keep their order)
+  const sortedAssets = [...displayedAssets].sort((a, b) => getAssetSortTime(b) - getAssetSortTime(a));
+
+  // Row-by-row masonry: card i goes to column i % N, so the N newest cards form the top row
+  const columnCount = useSyncExternalStore(subscribeToColumns, getColumnCount, getServerColumnCount);
+  const cardColumns = Array.from({ length: columnCount }, (_, col) =>
+    sortedAssets.filter((_, i) => i % columnCount === col)
+  );
+
+  const hasActiveFilters =
+    teacherFilter !== 'all' ||
+    platformFilter !== 'all' ||
+    publishFilter !== 'all' ||
+    boostFilter !== 'all' ||
+    searchQuery.trim() !== '';
+
+  const resetFilters = () => {
+    setTeacherFilter('all');
+    setPlatformFilter('all');
+    setPublishFilter('all');
+    setBoostFilter('all');
+    setSearchQuery('');
+  };
+
+  // Platform card: platform + Pending Publish; click again to clear
+  const handlePlatformCardClick = (key) => {
+    const isSame = platformFilter === key && publishFilter === 'pending' && boostFilter === 'all';
+    setPlatformFilter(isSame ? 'all' : key);
+    setPublishFilter(isSame ? 'all' : 'pending');
+    setBoostFilter('all');
+  };
+
+  // Boost badge: platform + Published + Not Boosted; click again to clear
+  const handleBoostBadgeClick = (e, key) => {
+    e.stopPropagation();
+    const isSame = platformFilter === key && publishFilter === 'published' && boostFilter === 'not_boosted';
+    setPlatformFilter(isSame ? 'all' : key);
+    setPublishFilter(isSame ? 'all' : 'published');
+    setBoostFilter(isSame ? 'all' : 'not_boosted');
+  };
 
   return (
     <div className="flex-grow flex flex-col min-w-0 h-full overflow-hidden">
@@ -481,7 +720,7 @@ export default function MarketingContentPage() {
         <div className="flex flex-col">
           <h2 className="text-md sm:text-lg font-black tracking-tight text-[#1F2937] flex items-center gap-2">
             <Megaphone className="w-4 h-4 text-[#109FC6]" />
-            Marketing Content
+            Content
           </h2>
           <p className="text-[11px] sm:text-xs text-slate-500 font-semibold mt-0.5">
             Manage live deliverables and publishing statuses for completed course projects.
@@ -490,7 +729,7 @@ export default function MarketingContentPage() {
 
         <div className="flex items-center gap-3">
           <button
-            onClick={fetchProjects}
+            onClick={() => fetchProjects(1)}
             className="p-2 border border-slate-200 hover:bg-slate-50 text-slate-500 rounded-xl transition cursor-pointer"
             title="Refresh assets data"
           >
@@ -502,33 +741,170 @@ export default function MarketingContentPage() {
       {/* 2. Main Page Container */}
       <div className="flex-1 overflow-y-auto flex flex-col p-8 gap-6 bg-[#F9FAFB]">
 
-        {/* Filter controls */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between bg-white border border-slate-200 rounded-2xl p-4.5 gap-4 shadow-sm">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-grow max-w-2xl w-full">
-            <input
-              type="text"
-              placeholder="Search by project, teacher, or title..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="border border-slate-200 rounded-xl px-4 py-2 w-full max-w-md text-sm text-[#1F2937] placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#109FC6]/30 focus:border-[#109FC6] shadow-sm transition-all"
-            />
-            
-            <button
-              onClick={() => setShowOnlyPending(!showOnlyPending)}
-              className={`px-4.5 py-2 text-xs font-bold uppercase rounded-xl border transition-all cursor-pointer select-none shrink-0 ${
-                showOnlyPending
-                  ? 'bg-orange-50 border-orange-200 text-orange-700 shadow-sm'
-                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              {showOnlyPending ? '🟠 Showing Only Pending' : 'Show Only Pending Publishes'}
-            </button>
+        {/* Command bar: filters (left) + platform pending grid (right) */}
+        <div className="flex flex-col lg:flex-row bg-white border border-slate-200 rounded-2xl p-4 gap-4 shadow-sm shrink-0">
+
+          {/* Left: Filters */}
+          <div className="lg:w-[300px] xl:w-[340px] shrink-0 min-w-0 flex flex-col justify-between gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+              <input
+                type="text"
+                placeholder="Search project, teacher, title..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="border border-slate-200 rounded-xl px-3 py-2 w-full text-xs text-[#023A51] placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#109FC6]/30 focus:border-[#109FC6] transition"
+              />
+              <select
+                value={teacherFilter}
+                onChange={(e) => setTeacherFilter(e.target.value)}
+                className={`border rounded-xl px-3 py-2 w-full text-xs font-semibold bg-white cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#109FC6]/30 focus:border-[#109FC6] transition ${
+                  teacherFilter !== 'all' ? 'border-[#109FC6] text-[#109FC6] bg-[#CCE9F1]/30' : 'border-slate-200 text-[#023A51]'
+                }`}
+              >
+                <option value="all">All Teachers</option>
+                {teacherOptions.map(name => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <SegmentedFilter
+                label="Publish"
+                value={publishFilter}
+                onChange={setPublishFilter}
+                title={platformFilter === 'all' ? 'No platform selected: Pending = missing on at least one platform, Published = live on at least one platform' : undefined}
+                options={[
+                  { value: 'all', label: 'All' },
+                  { value: 'pending', label: 'Pending' },
+                  { value: 'published', label: 'Published' }
+                ]}
+              />
+              <SegmentedFilter
+                label="Boost"
+                value={boostFilter}
+                onChange={setBoostFilter}
+                options={[
+                  { value: 'all', label: 'All' },
+                  { value: 'boosted', label: 'Boosted' },
+                  { value: 'not_boosted', label: 'Not Boosted' }
+                ]}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                {displayedAssets.length} of {allAssets.length} assets
+                {platformFilter !== 'all' && (
+                  <span className="text-[#109FC6]"> · {PLATFORMS.find(p => p.key === platformFilter)?.label}</span>
+                )}
+              </span>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 text-[10px] font-bold uppercase tracking-wide text-slate-500 hover:text-[#023A51] hover:bg-slate-50 transition cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                  Reset
+                </button>
+              )}
+            </div>
           </div>
 
-          <div className="text-xs text-slate-400 font-bold uppercase tracking-wider shrink-0 self-end sm:self-auto">
-            Total Deliverables: {displayedAssets.length}
+          {/* Right: 3x2 platform summary grid (Publish Pending + Boost Pending) */}
+          <div className="flex-1 min-w-0 lg:border-l lg:border-slate-100 lg:pl-4 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2">
+            {PLATFORMS.map(p => {
+              const { publishPending, boostPending } = platformStats[p.key];
+              const isActive = platformFilter === p.key;
+              const isDone = publishPending === 0;
+              const isBoostActive = isActive && publishFilter === 'published' && boostFilter === 'not_boosted';
+              return (
+                <div
+                  key={p.key}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => handlePlatformCardClick(p.key)}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handlePlatformCardClick(p.key);
+                    }
+                  }}
+                  title={`Show assets pending publish on ${p.label}`}
+                  className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border transition cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#109FC6]/40 ${
+                    isActive
+                      ? 'border-[#109FC6] ring-1 ring-[#109FC6] bg-[#CCE9F1]/40'
+                      : isDone
+                        ? 'border-emerald-100 bg-emerald-50/50 hover:border-emerald-200'
+                        : 'border-slate-200 bg-white hover:border-[#109FC6]/50 hover:bg-[#CCE9F1]/20'
+                  }`}
+                >
+                  <div className="flex flex-col gap-1 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className="w-4 h-4 rounded flex items-center justify-center text-white text-[8px] font-black shrink-0"
+                        style={{ backgroundColor: p.color }}
+                      >
+                        {p.mark}
+                      </span>
+                      <span className="text-[11px] font-bold text-[#023A51] truncate">{p.label}</span>
+                    </div>
+                    <div className="flex items-baseline gap-1.5">
+                      <span className={`text-xl font-black leading-none ${isDone ? 'text-emerald-600' : 'text-[#023A51]'}`}>
+                        {publishPending}
+                      </span>
+                      <span className={`text-[9px] font-bold uppercase tracking-wide ${isDone ? 'text-emerald-600' : 'text-slate-400'}`}>
+                        {isDone ? '✓ All published' : 'To publish'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {p.boostable ? (
+                    <button
+                      type="button"
+                      onClick={(e) => handleBoostBadgeClick(e, p.key)}
+                      disabled={boostPending === 0 && !isBoostActive}
+                      title={boostPending > 0 ? `Show ${p.label} assets published but not boosted` : `Nothing waiting to boost on ${p.label}`}
+                      className={`shrink-0 flex items-center gap-1 px-2 py-1 rounded-full border text-[10px] font-bold whitespace-nowrap transition ${
+                        isBoostActive
+                          ? 'bg-[#109FC6] border-[#109FC6] text-white cursor-pointer'
+                          : boostPending > 0
+                            ? 'bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100 cursor-pointer'
+                            : 'bg-slate-50 border-slate-200 text-slate-400 cursor-default'
+                      }`}
+                    >
+                      <span aria-hidden="true">⚡</span>
+                      {boostPending} to boost
+                    </button>
+                  ) : (
+                    <span className="shrink-0 text-[9px] font-semibold uppercase tracking-wide text-slate-300">
+                      No boost
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
+
+        {/* Supabase load error (live data is never silently replaced by cached data) */}
+        {fetchError && (
+          <div role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center justify-between gap-3 text-xs text-rose-700 shrink-0">
+            <span>
+              <span className="font-bold">Couldn&apos;t load projects from Supabase:</span> {fetchError}
+              {projects.length > 0 && ' Showing the data that was already loaded.'}
+            </span>
+            <button
+              type="button"
+              onClick={() => fetchProjects(1)}
+              className="px-3 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-700 font-bold uppercase tracking-wide text-[10px] hover:bg-rose-100 transition cursor-pointer shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
         {/* Upload Spinner banner */}
         {isUploading && (
@@ -550,49 +926,53 @@ export default function MarketingContentPage() {
             <span className="text-[10px] text-slate-500 mt-1">Make sure you have projects marked as "Published" or "Done" containing deliverables.</span>
           </div>
         ) : (
-          <div className="columns-1 md:columns-2 lg:columns-3 xl:columns-4 gap-6">
-            {displayedAssets.map((asset) => {
-              // Calculate pending platform count for individual card trigger badges
-              const platforms = ['pensala', 'facebook', 'youtube', 'instagram', 'tiktok', 'linkedin'];
-              const pendingPublishCount = platforms.reduce((acc, platform) => {
-                const url = asset.publishing?.[platform]?.url;
-                if (!url || !url.trim()) {
-                  return acc + 1;
-                }
-                return acc;
-              }, 0);
+          <div className="flex items-start gap-3">
+            {cardColumns.map((column, colIndex) => (
+              <div key={colIndex} className="flex-1 min-w-0 flex flex-col">
+                {column.map(asset => (
+                  <AssetCard
+                    key={`${asset.projectId || 'proj'}-${asset.id}`}
+                    req={asset}
+                    projectName={asset.projectName}
+                    courseName={asset.courseName}
+                    teacherName={asset.teacherName}
+                    projectStatus={asset.projectStatus}
+                    isAdmin={isAdmin}
+                    isMarketingView={true}
+                    onUploadEdit={openAssetDetails}
+                    handleDownloadAssetFile={handleDownloadAssetFile}
+                    handleDeleteAssetFile={() => handleDeleteAssetFile(asset.projectId, asset.id)}
+                    handleDeleteAssetThumbnail={() => handleDeleteAssetThumbnail(asset.projectId, asset.id)}
+                    handleUploadAsset={(_id, file, isThumbnail) => handleUploadAsset(asset.projectId, asset.id, file, isThumbnail)}
+                    handleUpdateAssetVideoUrl={(_id, value) => handleUpdateAssetVideoUrl(asset.projectId, asset.id, value)}
+                    handleUpdateAssetStaffNote={(_id, value) => handleUpdateAssetStaffNote(asset.projectId, asset.id, value)}
+                    handleDeleteAssetRequirement={() => handleDeleteAssetRequirement(asset.projectId, asset.id)}
+                    setPublishingModalAssetId={openPublishingModal}
+                    pendingPublishCount={countPendingPlatforms(asset)}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )}
 
-              return (
-                <AssetCard
-                  key={asset.id}
-                  req={asset}
-                  projectName={asset.projectName}
-                  courseName={asset.courseName}
-                  teacherName={asset.teacherName}
-                  projectStatus={asset.projectStatus}
-                  isAdmin={isAdmin}
-                  isMarketingView={true}
-                  onUploadEdit={setSelectedAssetForDetails}
-                  handleDownloadAssetFile={handleDownloadAssetFile}
-                  handleDeleteAssetFile={handleDeleteAssetFile}
-                  handleDeleteAssetThumbnail={handleDeleteAssetThumbnail}
-                  handleUploadAsset={handleUploadAsset}
-                  handleUpdateAssetVideoUrl={handleUpdateAssetVideoUrl}
-                  handleUpdateAssetStaffNote={handleUpdateAssetStaffNote}
-                  handleDeleteAssetRequirement={handleDeleteAssetRequirement}
-                  setPublishingModalAssetId={setPublishingModalAssetId}
-                  pendingPublishCount={pendingPublishCount}
-                />
-              );
-            })}
+        {/* Load More button */}
+        {!isLoading && hasMore && displayedAssets.length > 0 && (
+          <div className="flex justify-center mt-6 shrink-0">
+            <button
+              onClick={() => fetchProjects(page + 1)}
+              className="px-6 py-2.5 bg-[#109FC6] hover:bg-[#0d82a2] text-white text-xs font-extrabold uppercase tracking-wider rounded-xl transition shadow-md hover:shadow-lg cursor-pointer flex items-center gap-2 select-none"
+            >
+              <span>Load More</span>
+            </button>
           </div>
         )}
 
       </div>
 
       {/* 3. Nested Publishing & Promotion Modal */}
-      {publishingModalAssetId && (() => {
-        const req = allAssets.find(r => r.id === publishingModalAssetId);
+      {publishingTarget && (() => {
+        const req = allAssets.find(a => isSameAsset(a, publishingTarget.projectId, publishingTarget.assetId));
         if (!req) return null;
         return (
           <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm overflow-y-auto animate-fade-in">
@@ -610,7 +990,7 @@ export default function MarketingContentPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setPublishingModalAssetId(null)}
+                  onClick={closePublishingModal}
                   className="p-1 rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-700 transition cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -628,8 +1008,8 @@ export default function MarketingContentPage() {
                     </label>
                     <input
                       type="url"
-                      value={req.publishing?.pensala?.url || ''}
-                      onChange={(e) => handleUpdateAssetPublishing(req.id, 'pensala', 'url', e.target.value)}
+                      value={publishingDraft?.pensala?.url || ''}
+                      onChange={(e) => updatePublishingDraft('pensala', 'url', e.target.value)}
                       placeholder="Paste Pensala URL..."
                       className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
                     />
@@ -640,8 +1020,8 @@ export default function MarketingContentPage() {
                     </label>
                     <input
                       type="text"
-                      value={req.publishing?.pensala?.id || ''}
-                      onChange={(e) => handleUpdateAssetPublishing(req.id, 'pensala', 'id', e.target.value)}
+                      value={publishingDraft?.pensala?.id || ''}
+                      onChange={(e) => updatePublishingDraft('pensala', 'id', e.target.value)}
                       placeholder="Enter Post ID..."
                       className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
                     />
@@ -657,8 +1037,8 @@ export default function MarketingContentPage() {
                       </label>
                       <input
                         type="url"
-                        value={req.publishing?.facebook?.url || ''}
-                        onChange={(e) => handleUpdateAssetPublishing(req.id, 'facebook', 'url', e.target.value)}
+                        value={publishingDraft?.facebook?.url || ''}
+                        onChange={(e) => updatePublishingDraft('facebook', 'url', e.target.value)}
                         placeholder="Paste Facebook Post URL..."
                         className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
                       />
@@ -669,8 +1049,8 @@ export default function MarketingContentPage() {
                       </label>
                       <input
                         type="text"
-                        value={req.publishing?.facebook?.id || ''}
-                        onChange={(e) => handleUpdateAssetPublishing(req.id, 'facebook', 'id', e.target.value)}
+                        value={publishingDraft?.facebook?.id || ''}
+                        onChange={(e) => updatePublishingDraft('facebook', 'id', e.target.value)}
                         placeholder="Enter Post ID..."
                         className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
                       />
@@ -680,8 +1060,8 @@ export default function MarketingContentPage() {
                     <label className="flex items-center gap-2 text-xs text-[#1F2937] font-semibold cursor-pointer select-none">
                       <input
                         type="checkbox"
-                        checked={req.publishing?.facebook?.boosted || false}
-                        onChange={(e) => handleUpdateAssetPublishing(req.id, 'facebook', 'boosted', e.target.checked)}
+                        checked={publishingDraft?.facebook?.boosted || false}
+                        onChange={(e) => updatePublishingDraft('facebook', 'boosted', e.target.checked)}
                         className="w-4 h-4 rounded border-slate-300 text-[#109FC6] focus:ring-[#109FC6] cursor-pointer"
                       />
                       <span>Boosted (Paid Promotion)</span>
@@ -707,8 +1087,8 @@ export default function MarketingContentPage() {
                       </label>
                       <input
                         type="url"
-                        value={req.publishing?.youtube?.url || ''}
-                        onChange={(e) => handleUpdateAssetPublishing(req.id, 'youtube', 'url', e.target.value)}
+                        value={publishingDraft?.youtube?.url || ''}
+                        onChange={(e) => updatePublishingDraft('youtube', 'url', e.target.value)}
                         placeholder="Paste YouTube Video URL..."
                         className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
                       />
@@ -719,8 +1099,8 @@ export default function MarketingContentPage() {
                       </label>
                       <input
                         type="text"
-                        value={req.publishing?.youtube?.id || ''}
-                        onChange={(e) => handleUpdateAssetPublishing(req.id, 'youtube', 'id', e.target.value)}
+                        value={publishingDraft?.youtube?.id || ''}
+                        onChange={(e) => updatePublishingDraft('youtube', 'id', e.target.value)}
                         placeholder="Enter Video ID..."
                         className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
                       />
@@ -729,8 +1109,8 @@ export default function MarketingContentPage() {
                   <label className="flex items-center gap-2 text-xs text-[#1F2937] font-semibold cursor-pointer select-none mt-1">
                     <input
                       type="checkbox"
-                      checked={req.publishing?.youtube?.boosted || false}
-                      onChange={(e) => handleUpdateAssetPublishing(req.id, 'youtube', 'boosted', e.target.checked)}
+                      checked={publishingDraft?.youtube?.boosted || false}
+                      onChange={(e) => updatePublishingDraft('youtube', 'boosted', e.target.checked)}
                       className="w-4 h-4 rounded border-slate-300 text-[#109FC6] focus:ring-[#109FC6] cursor-pointer"
                     />
                     <span>Boosted (Paid Promotion)</span>
@@ -747,8 +1127,8 @@ export default function MarketingContentPage() {
                       </label>
                       <input
                         type="url"
-                        value={req.publishing?.instagram?.url || ''}
-                        onChange={(e) => handleUpdateAssetPublishing(req.id, 'instagram', 'url', e.target.value)}
+                        value={publishingDraft?.instagram?.url || ''}
+                        onChange={(e) => updatePublishingDraft('instagram', 'url', e.target.value)}
                         placeholder="Paste Instagram URL..."
                         className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
                       />
@@ -759,8 +1139,8 @@ export default function MarketingContentPage() {
                       </label>
                       <input
                         type="text"
-                        value={req.publishing?.instagram?.id || ''}
-                        onChange={(e) => handleUpdateAssetPublishing(req.id, 'instagram', 'id', e.target.value)}
+                        value={publishingDraft?.instagram?.id || ''}
+                        onChange={(e) => updatePublishingDraft('instagram', 'id', e.target.value)}
                         placeholder="Enter Post ID..."
                         className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
                       />
@@ -769,8 +1149,8 @@ export default function MarketingContentPage() {
                   <label className="flex items-center gap-2 text-xs text-[#1F2937] font-semibold cursor-pointer select-none mt-1">
                     <input
                       type="checkbox"
-                      checked={req.publishing?.instagram?.boosted || false}
-                      onChange={(e) => handleUpdateAssetPublishing(req.id, 'instagram', 'boosted', e.target.checked)}
+                      checked={publishingDraft?.instagram?.boosted || false}
+                      onChange={(e) => updatePublishingDraft('instagram', 'boosted', e.target.checked)}
                       className="w-4 h-4 rounded border-slate-300 text-[#109FC6] focus:ring-[#109FC6] cursor-pointer"
                     />
                     <span>Boosted (Paid Promotion)</span>
@@ -787,8 +1167,8 @@ export default function MarketingContentPage() {
                       </label>
                       <input
                         type="url"
-                        value={req.publishing?.tiktok?.url || ''}
-                        onChange={(e) => handleUpdateAssetPublishing(req.id, 'tiktok', 'url', e.target.value)}
+                        value={publishingDraft?.tiktok?.url || ''}
+                        onChange={(e) => updatePublishingDraft('tiktok', 'url', e.target.value)}
                         placeholder="Paste TikTok URL..."
                         className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
                       />
@@ -799,8 +1179,8 @@ export default function MarketingContentPage() {
                       </label>
                       <input
                         type="text"
-                        value={req.publishing?.tiktok?.id || ''}
-                        onChange={(e) => handleUpdateAssetPublishing(req.id, 'tiktok', 'id', e.target.value)}
+                        value={publishingDraft?.tiktok?.id || ''}
+                        onChange={(e) => updatePublishingDraft('tiktok', 'id', e.target.value)}
                         placeholder="Enter Video ID..."
                         className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
                       />
@@ -809,8 +1189,8 @@ export default function MarketingContentPage() {
                   <label className="flex items-center gap-2 text-xs text-[#1F2937] font-semibold cursor-pointer select-none mt-1">
                     <input
                       type="checkbox"
-                      checked={req.publishing?.tiktok?.boosted || false}
-                      onChange={(e) => handleUpdateAssetPublishing(req.id, 'tiktok', 'boosted', e.target.checked)}
+                      checked={publishingDraft?.tiktok?.boosted || false}
+                      onChange={(e) => updatePublishingDraft('tiktok', 'boosted', e.target.checked)}
                       className="w-4 h-4 rounded border-slate-300 text-[#109FC6] focus:ring-[#109FC6] cursor-pointer"
                     />
                     <span>Boosted (Paid Promotion)</span>
@@ -827,8 +1207,8 @@ export default function MarketingContentPage() {
                       </label>
                       <input
                         type="url"
-                        value={req.publishing?.linkedin?.url || ''}
-                        onChange={(e) => handleUpdateAssetPublishing(req.id, 'linkedin', 'url', e.target.value)}
+                        value={publishingDraft?.linkedin?.url || ''}
+                        onChange={(e) => updatePublishingDraft('linkedin', 'url', e.target.value)}
                         placeholder="Paste LinkedIn URL..."
                         className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
                       />
@@ -839,8 +1219,8 @@ export default function MarketingContentPage() {
                       </label>
                       <input
                         type="text"
-                        value={req.publishing?.linkedin?.id || ''}
-                        onChange={(e) => handleUpdateAssetPublishing(req.id, 'linkedin', 'id', e.target.value)}
+                        value={publishingDraft?.linkedin?.id || ''}
+                        onChange={(e) => updatePublishingDraft('linkedin', 'id', e.target.value)}
                         placeholder="Enter Post ID..."
                         className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
                       />
@@ -849,8 +1229,8 @@ export default function MarketingContentPage() {
                   <label className="flex items-center gap-2 text-xs text-[#1F2937] font-semibold cursor-pointer select-none mt-1">
                     <input
                       type="checkbox"
-                      checked={req.publishing?.linkedin?.boosted || false}
-                      onChange={(e) => handleUpdateAssetPublishing(req.id, 'linkedin', 'boosted', e.target.checked)}
+                      checked={publishingDraft?.linkedin?.boosted || false}
+                      onChange={(e) => updatePublishingDraft('linkedin', 'boosted', e.target.checked)}
                       className="w-4 h-4 rounded border-slate-300 text-[#109FC6] focus:ring-[#109FC6] cursor-pointer"
                     />
                     <span>Boosted (Paid Promotion)</span>
@@ -860,13 +1240,19 @@ export default function MarketingContentPage() {
               </div>
 
               {/* Footer */}
-              <div className="p-4 border-t border-slate-200 bg-slate-50 flex justify-end shrink-0">
+              <div className="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-3 shrink-0">
+                {publishingSaveError && (
+                  <span role="alert" className="flex-1 min-w-0 text-[11px] font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                    Save failed: {publishingSaveError}
+                  </span>
+                )}
                 <button
                   type="button"
-                  onClick={() => setPublishingModalAssetId(null)}
-                  className="px-4 py-2 bg-[#109FC6] hover:bg-[#0d82a2] text-white text-xs font-bold uppercase tracking-wider rounded-xl transition shadow-sm cursor-pointer"
+                  onClick={handleSavePublishing}
+                  disabled={isSavingPublishing}
+                  className="px-4 py-2 bg-[#109FC6] hover:bg-[#0d82a2] disabled:opacity-60 disabled:cursor-wait text-white text-xs font-bold uppercase tracking-wider rounded-xl transition shadow-sm cursor-pointer shrink-0"
                 >
-                  Save & Close
+                  {isSavingPublishing ? 'Saving...' : 'Save & Close'}
                 </button>
               </div>
 
@@ -882,12 +1268,7 @@ export default function MarketingContentPage() {
         const isUploaded = req.status === 'Uploaded' || !!req.url;
 
         // Calculate pending platforms
-        const platforms = ['pensala', 'facebook', 'youtube', 'instagram', 'tiktok', 'linkedin'];
-        const pendingPublishCount = platforms.reduce((acc, platform) => {
-          const url = req.publishing?.[platform]?.url;
-          if (!url || !url.trim()) return acc + 1;
-          return acc;
-        }, 0);
+        const pendingPublishCount = countPendingPlatforms(req);
 
         return (
           <div className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm overflow-y-auto animate-fade-in">
@@ -1007,6 +1388,10 @@ export default function MarketingContentPage() {
                           <video
                             src={req.url}
                             controls
+                            playsInline
+                            preload="metadata"
+                            poster={req.thumbnailUrl || undefined}
+                            onPlay={(e) => pauseAllVideos(e.currentTarget)}
                             className="w-full h-auto max-h-64 rounded-lg border border-slate-200 bg-slate-950 shrink-0"
                           />
                           <div className="flex items-center justify-between gap-3">
@@ -1118,7 +1503,7 @@ export default function MarketingContentPage() {
                   <button
                     type="button"
                     onClick={() => {
-                      setPublishingModalAssetId(req.id);
+                      openPublishingModal(req);
                     }}
                     className="px-4 py-2 bg-[#109FC6] hover:bg-[#0d82a2] text-white text-xs font-bold uppercase tracking-wider rounded-xl transition shadow-sm cursor-pointer flex items-center gap-1.5"
                   >
