@@ -4,16 +4,16 @@ import React, { useState, useEffect, useMemo, useRef, useSyncExternalStore } fro
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { useAuth } from '@/lib/AuthContext';
 import AssetCard, { pauseAllVideos } from '@/components/AssetCard';
-import { Megaphone, RefreshCw, X, Download, ExternalLink, Pencil } from 'lucide-react';
+import { Megaphone, RefreshCw, X, Download, ExternalLink, Pencil, Copy, Check, Trash2, Plus } from 'lucide-react';
 
 // Publishing platforms (order drives the dropdown and the 3x2 pending grid)
 const PLATFORMS = [
-  { key: 'pensala', label: 'Pensala Web', mark: 'P', color: '#109FC6', boostable: false },
-  { key: 'facebook', label: 'Facebook', mark: 'f', color: '#1877F2', boostable: true },
-  { key: 'youtube', label: 'YouTube', mark: '▶', color: '#FF0000', boostable: true },
-  { key: 'instagram', label: 'Instagram', mark: 'IG', color: '#E1306C', boostable: true },
-  { key: 'tiktok', label: 'TikTok', mark: '♪', color: '#111827', boostable: true },
-  { key: 'linkedin', label: 'LinkedIn', mark: 'in', color: '#0A66C2', boostable: true }
+  { key: 'pensala', label: 'Pensala Web', mark: 'P', color: '#109FC6', boostable: false, idLabel: 'Post ID' },
+  { key: 'facebook', label: 'Facebook', mark: 'f', color: '#1877F2', boostable: true, idLabel: 'Post ID' },
+  { key: 'youtube', label: 'YouTube', mark: '▶', color: '#FF0000', boostable: true, idLabel: 'Video ID' },
+  { key: 'instagram', label: 'Instagram', mark: 'IG', color: '#E1306C', boostable: true, idLabel: 'Post ID' },
+  { key: 'tiktok', label: 'TikTok', mark: '♪', color: '#111827', boostable: true, idLabel: 'Video ID' },
+  { key: 'linkedin', label: 'LinkedIn', mark: 'in', color: '#0A66C2', boostable: true, idLabel: 'Post ID' }
 ];
 const PLATFORM_KEYS = PLATFORMS.map(p => p.key);
 
@@ -23,7 +23,15 @@ const isPlatformPublished = (asset, platform) => {
   const entry = asset?.publishing?.[platform];
   return !!((entry?.url && String(entry.url).trim()) || (entry?.id && String(entry.id).trim()));
 };
-const isPlatformBoosted = (asset, platform) => asset?.publishing?.[platform]?.boosted === true;
+// Trimmed, non-empty, de-duplicated Ad IDs (tolerates missing/legacy data)
+const cleanAdIds = (adIds) => (Array.isArray(adIds) ? adIds : [])
+  .map(id => String(id ?? '').trim())
+  .filter((id, i, all) => id && all.indexOf(id) === i);
+// Boosted when the checkbox is on OR at least one Ad ID is saved
+const isPlatformBoosted = (asset, platform) => {
+  const entry = asset?.publishing?.[platform];
+  return entry?.boosted === true || cleanAdIds(entry?.ad_ids).length > 0;
+};
 const countPendingPlatforms = (asset) => PLATFORM_KEYS.filter(p => !isPlatformPublished(asset, p)).length;
 
 // Requirement IDs are only unique within a project, so assets are always matched by both IDs
@@ -57,6 +65,86 @@ const subscribeToColumns = (onChange) => {
 };
 const getColumnCount = () => COLUMN_QUERIES.find(([q]) => window.matchMedia(q).matches)?.[1] || 1;
 const getServerColumnCount = () => 4;
+
+// Small icon button that copies a value and briefly shows a check mark
+function CopyButton({ value, label = 'Copy' }) {
+  const [copied, setCopied] = useState(false);
+  const text = String(value ?? '').trim();
+  const handleCopy = async () => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch (err) {
+      console.error('Copy failed:', err);
+    }
+  };
+  return (
+    <button
+      type="button"
+      onClick={handleCopy}
+      disabled={!text}
+      title={text ? (copied ? 'Copied!' : label) : 'Nothing to copy'}
+      aria-label={label}
+      className={`p-1.5 rounded-md transition shrink-0 ${
+        copied
+          ? 'text-emerald-600 bg-emerald-50'
+          : text
+            ? 'text-slate-400 hover:text-[#109FC6] hover:bg-[#CCE9F1]/50 cursor-pointer'
+            : 'text-slate-200 cursor-not-allowed'
+      }`}
+    >
+      {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+    </button>
+  );
+}
+
+// Text/URL input with inline copy (and open-link for URLs) actions
+function ActionInput({ label, value, onChange, placeholder, isUrl = false }) {
+  const text = String(value ?? '').trim();
+  return (
+    <div className="flex flex-col gap-1 min-w-0">
+      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">{label}</label>
+      <div className="flex items-center rounded-xl border border-slate-200 bg-white focus-within:border-[#109FC6] focus-within:ring-2 focus-within:ring-[#109FC6]/20 transition">
+        <input
+          type={isUrl ? 'url' : 'text'}
+          value={value || ''}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          className="flex-1 min-w-0 bg-transparent px-3 py-2.5 text-xs text-[#023A51] placeholder-slate-400 focus:outline-none"
+        />
+        <div className="flex items-center gap-0.5 pr-1.5">
+          {isUrl && text && (
+            <a
+              href={text}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open link in new tab"
+              aria-label="Open link in new tab"
+              className="p-1.5 rounded-md text-slate-400 hover:text-[#109FC6] hover:bg-[#CCE9F1]/50 transition shrink-0"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
+          <CopyButton value={value} label={`Copy ${label}`} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Publishing status pill for a platform, based on the current (unsaved) draft
+function PlatformStatusPill({ draft, platform }) {
+  const asset = { publishing: draft };
+  if (isPlatformBoosted(asset, platform)) {
+    return <span className="px-2 py-0.5 rounded-full bg-[#109FC6] text-white text-[9px] font-black uppercase tracking-wider">⚡ Boosted</span>;
+  }
+  if (isPlatformPublished(asset, platform)) {
+    return <span className="px-2 py-0.5 rounded-full bg-[#CCE9F1] text-[#023A51] text-[9px] font-black uppercase tracking-wider">✓ Published</span>;
+  }
+  return <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[9px] font-black uppercase tracking-wider">Pending</span>;
+}
 
 // Compact segmented toggle used in the command bar
 function SegmentedFilter({ label, value, onChange, options, title }) {
@@ -496,6 +584,30 @@ export default function MarketingContentPage() {
     }));
   };
 
+  // Ad ID rows live in the draft (empty rows are dropped on save)
+  const updateDraftAdIds = (platform, updater) => {
+    setPublishingDraft(prev => {
+      const current = Array.isArray(prev?.[platform]?.ad_ids) ? prev[platform].ad_ids : [];
+      return { ...prev, [platform]: { ...(prev?.[platform] || {}), ad_ids: updater(current) } };
+    });
+  };
+
+  // Boost checkbox: unchecking also clears Ad IDs (otherwise the platform would still count as boosted)
+  const toggleDraftBoost = (platform, checked) => {
+    if (checked) {
+      updatePublishingDraft(platform, 'boosted', true);
+      return;
+    }
+    const savedIds = cleanAdIds(publishingDraft?.[platform]?.ad_ids);
+    if (savedIds.length > 0 && !window.confirm(`Remove ${savedIds.length} Ad ID${savedIds.length > 1 ? 's' : ''} and mark as not boosted?`)) {
+      return;
+    }
+    setPublishingDraft(prev => ({
+      ...prev,
+      [platform]: { ...(prev?.[platform] || {}), boosted: false, ad_ids: [] }
+    }));
+  };
+
   // Save & Close: one Supabase write for the exact project + asset, then update local state
   const handleSavePublishing = async () => {
     if (!publishingTarget) return;
@@ -512,6 +624,7 @@ export default function MarketingContentPage() {
       const next = { ...(entry || {}) };
       if (typeof next.url === 'string') next.url = next.url.trim();
       if (typeof next.id === 'string') next.id = next.id.trim();
+      if (next.ad_ids !== undefined) next.ad_ids = cleanAdIds(next.ad_ids);
       cleanedPublishing[platform] = next;
     });
 
@@ -644,27 +757,29 @@ export default function MarketingContentPage() {
     return true;
   });
 
-  // Per platform: Publish Pending = not published; Boost Pending = published but not boosted
+  // Per platform: Publish Pending = not published; Boost Pending = not boosted yet
+  // (published or not, since leads ads are often created before posting to the page)
   const platformStats = Object.fromEntries(
     PLATFORMS.map(({ key, boostable }) => [key, {
       publishPending: contextAssets.filter(asset => !isPlatformPublished(asset, key)).length,
       boostPending: boostable
-        ? contextAssets.filter(asset => isPlatformPublished(asset, key) && !isPlatformBoosted(asset, key)).length
+        ? contextAssets.filter(asset => !isPlatformBoosted(asset, key)).length
         : 0
     }])
   );
 
-  // Final list: context + publish status + boosted status.
+  // Final list: context + publish status + boosted status (the two checks are independent).
   // A selected platform (via the cards) scopes the publish/boost checks to that platform;
   // with no platform selected, Pending = still pending on at least one platform,
-  // Published = live on at least one platform, Boosted = boosted on at least one platform.
+  // Published = live on at least one platform, Boosted = boosted on at least one boostable platform.
   const scope = platformFilter === 'all' ? PLATFORM_KEYS : [platformFilter];
+  const boostScope = scope.filter(key => PLATFORMS.find(p => p.key === key)?.boostable);
 
   const displayedAssets = contextAssets.filter(asset => {
     if (publishFilter === 'pending' && !scope.some(p => !isPlatformPublished(asset, p))) return false;
     if (publishFilter === 'published' && !scope.some(p => isPlatformPublished(asset, p))) return false;
 
-    const boosted = scope.some(p => isPlatformBoosted(asset, p));
+    const boosted = boostScope.some(p => isPlatformBoosted(asset, p));
     if (boostFilter === 'boosted' && !boosted) return false;
     if (boostFilter === 'not_boosted' && boosted) return false;
 
@@ -703,12 +818,12 @@ export default function MarketingContentPage() {
     setBoostFilter('all');
   };
 
-  // Boost badge: platform + Published + Not Boosted; click again to clear
+  // Boost badge: platform + All publish states + Not Boosted; click again to clear
   const handleBoostBadgeClick = (e, key) => {
     e.stopPropagation();
-    const isSame = platformFilter === key && publishFilter === 'published' && boostFilter === 'not_boosted';
+    const isSame = platformFilter === key && publishFilter === 'all' && boostFilter === 'not_boosted';
     setPlatformFilter(isSame ? 'all' : key);
-    setPublishFilter(isSame ? 'all' : 'published');
+    setPublishFilter('all');
     setBoostFilter(isSame ? 'all' : 'not_boosted');
   };
 
@@ -818,7 +933,7 @@ export default function MarketingContentPage() {
               const { publishPending, boostPending } = platformStats[p.key];
               const isActive = platformFilter === p.key;
               const isDone = publishPending === 0;
-              const isBoostActive = isActive && publishFilter === 'published' && boostFilter === 'not_boosted';
+              const isBoostActive = isActive && publishFilter === 'all' && boostFilter === 'not_boosted';
               return (
                 <div
                   key={p.key}
@@ -866,7 +981,7 @@ export default function MarketingContentPage() {
                       type="button"
                       onClick={(e) => handleBoostBadgeClick(e, p.key)}
                       disabled={boostPending === 0 && !isBoostActive}
-                      title={boostPending > 0 ? `Show ${p.label} assets published but not boosted` : `Nothing waiting to boost on ${p.label}`}
+                      title={boostPending > 0 ? `Show ${p.label} assets not boosted yet (published or not)` : `Nothing waiting to boost on ${p.label}`}
                       className={`shrink-0 flex items-center gap-1 px-2 py-1 rounded-full border text-[10px] font-bold whitespace-nowrap transition ${
                         isBoostActive
                           ? 'bg-[#109FC6] border-[#109FC6] text-white cursor-pointer'
@@ -975,277 +1090,156 @@ export default function MarketingContentPage() {
         const req = allAssets.find(a => isSameAsset(a, publishingTarget.projectId, publishingTarget.assetId));
         if (!req) return null;
         return (
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm overflow-y-auto animate-fade-in">
-            <div className="relative w-full max-w-lg rounded-2xl border border-slate-200 shadow-2xl flex flex-col bg-white overflow-hidden max-h-[85vh]">
-              
-              {/* Header */}
-              <div className="flex items-center justify-between p-4 border-b border-slate-200 bg-white shrink-0">
-                <div className="flex flex-col">
+          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm animate-fade-in">
+            <div className="relative w-full max-w-4xl rounded-2xl border border-slate-200 shadow-2xl flex flex-col bg-white overflow-hidden max-h-[90vh]">
+
+              {/* Header (stays fixed while the body scrolls) */}
+              <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-slate-200 bg-white shrink-0">
+                <div className="flex flex-col min-w-0">
                   <span className="text-[9px] uppercase font-extrabold tracking-widest text-[#109FC6]">
-                    Publishing & Promotion
+                    Publishing &amp; Promotion
                   </span>
-                  <h3 className="text-sm font-black text-[#1F2937] truncate max-w-xs mt-0.5">
+                  <h3 className="text-base font-black text-[#023A51] truncate mt-0.5">
                     {req.title}
                   </h3>
+                  <span className="text-[11px] text-slate-500 font-semibold truncate">
+                    {req.projectName}{req.teacherName ? ` · ${req.teacherName}` : ''}
+                  </span>
                 </div>
                 <button
                   type="button"
                   onClick={closePublishingModal}
-                  className="p-1 rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-700 transition cursor-pointer"
+                  aria-label="Close"
+                  className="p-1.5 rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-700 transition cursor-pointer shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              {/* Body */}
-              <div className="p-5 overflow-y-auto flex flex-col gap-4">
-                
-                {/* Pensala Web */}
-                <div className="grid grid-cols-2 gap-4 w-full">
-                  <div className="flex flex-col gap-1 w-full">
-                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                      Pensala Web URL
-                    </label>
-                    <input
-                      type="url"
-                      value={publishingDraft?.pensala?.url || ''}
-                      onChange={(e) => updatePublishingDraft('pensala', 'url', e.target.value)}
-                      placeholder="Paste Pensala URL..."
-                      className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1 w-full">
-                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                      Pensala Post ID
-                    </label>
-                    <input
-                      type="text"
-                      value={publishingDraft?.pensala?.id || ''}
-                      onChange={(e) => updatePublishingDraft('pensala', 'id', e.target.value)}
-                      placeholder="Enter Post ID..."
-                      className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
-                    />
-                  </div>
-                </div>
+              {/* Body: one card per platform */}
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-6 py-5 bg-[#F9FAFB] flex flex-col gap-3 scroll-smooth">
+                {PLATFORMS.map(p => {
+                  const entry = publishingDraft?.[p.key] || {};
+                  const adIds = Array.isArray(entry.ad_ids) ? entry.ad_ids : [];
+                  const boostChecked = entry.boosted === true || cleanAdIds(adIds).length > 0;
+                  return (
+                    <section key={p.key} className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col gap-3 shadow-sm">
+                      {/* Card header */}
+                      <div className="flex items-center justify-between gap-3 flex-wrap">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className="w-7 h-7 rounded-lg flex items-center justify-center text-white text-[11px] font-black shrink-0"
+                            style={{ backgroundColor: p.color }}
+                          >
+                            {p.mark}
+                          </span>
+                          <span className="text-sm font-black text-[#023A51]">{p.label}</span>
+                          <PlatformStatusPill draft={publishingDraft} platform={p.key} />
+                        </div>
+                        {p.key === 'facebook' && (
+                          <button
+                            type="button"
+                            disabled={isAutoPublishing}
+                            onClick={() => handleAutoPublish(req)}
+                            className="px-3 py-1.5 bg-[#109FC6] hover:bg-[#0d82a2] disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-[10px] font-black uppercase rounded-lg transition-colors cursor-pointer flex items-center gap-1 shadow-sm shrink-0"
+                          >
+                            {isAutoPublishing ? 'Publishing...' : '🚀 Auto-Publish via n8n'}
+                          </button>
+                        )}
+                      </div>
 
-                {/* Facebook */}
-                <div className="flex flex-col gap-1.5 w-full">
-                  <div className="grid grid-cols-2 gap-4 w-full">
-                    <div className="flex flex-col gap-1 w-full">
-                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                        Facebook URL
-                      </label>
-                      <input
-                        type="url"
-                        value={publishingDraft?.facebook?.url || ''}
-                        onChange={(e) => updatePublishingDraft('facebook', 'url', e.target.value)}
-                        placeholder="Paste Facebook Post URL..."
-                        className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1 w-full">
-                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                        Facebook Post ID
-                      </label>
-                      <input
-                        type="text"
-                        value={publishingDraft?.facebook?.id || ''}
-                        onChange={(e) => updatePublishingDraft('facebook', 'id', e.target.value)}
-                        placeholder="Enter Post ID..."
-                        className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
-                      />
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between gap-3 mt-1">
-                    <label className="flex items-center gap-2 text-xs text-[#1F2937] font-semibold cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={publishingDraft?.facebook?.boosted || false}
-                        onChange={(e) => updatePublishingDraft('facebook', 'boosted', e.target.checked)}
-                        className="w-4 h-4 rounded border-slate-300 text-[#109FC6] focus:ring-[#109FC6] cursor-pointer"
-                      />
-                      <span>Boosted (Paid Promotion)</span>
-                    </label>
+                      {/* URL + Post/Video ID */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <ActionInput
+                          label={`${p.label} URL`}
+                          value={entry.url}
+                          onChange={(v) => updatePublishingDraft(p.key, 'url', v)}
+                          placeholder={`Paste ${p.label} URL...`}
+                          isUrl
+                        />
+                        <ActionInput
+                          label={`${p.label} ${p.idLabel}`}
+                          value={entry.id}
+                          onChange={(v) => updatePublishingDraft(p.key, 'id', v)}
+                          placeholder={`Enter ${p.idLabel}...`}
+                        />
+                      </div>
 
-                    <button
-                      type="button"
-                      disabled={isAutoPublishing}
-                      onClick={() => handleAutoPublish(req)}
-                      className="px-3 py-1.5 bg-[#109FC6] hover:bg-[#0d82a2] disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-[10px] font-black uppercase rounded-lg transition-colors cursor-pointer flex items-center gap-1 shadow-sm shrink-0"
-                    >
-                      {isAutoPublishing ? 'Publishing...' : '🚀 Auto-Publish via n8n'}
-                    </button>
-                  </div>
-                </div>
+                      {/* Boost + Ad IDs */}
+                      {p.boostable && (
+                        <div className="flex flex-col gap-2 pt-2 border-t border-slate-100">
+                          <label className="flex items-center gap-2 text-xs text-[#023A51] font-semibold cursor-pointer select-none w-fit">
+                            <input
+                              type="checkbox"
+                              checked={boostChecked}
+                              onChange={(e) => toggleDraftBoost(p.key, e.target.checked)}
+                              className="w-4 h-4 rounded border-slate-300 text-[#109FC6] focus:ring-[#109FC6] cursor-pointer"
+                            />
+                            <span>Boosted (Paid Promotion)</span>
+                          </label>
 
-                {/* YouTube */}
-                <div className="flex flex-col gap-1.5 w-full">
-                  <div className="grid grid-cols-2 gap-4 w-full">
-                    <div className="flex flex-col gap-1 w-full">
-                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                        YouTube URL
-                      </label>
-                      <input
-                        type="url"
-                        value={publishingDraft?.youtube?.url || ''}
-                        onChange={(e) => updatePublishingDraft('youtube', 'url', e.target.value)}
-                        placeholder="Paste YouTube Video URL..."
-                        className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1 w-full">
-                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                        YouTube Video ID
-                      </label>
-                      <input
-                        type="text"
-                        value={publishingDraft?.youtube?.id || ''}
-                        onChange={(e) => updatePublishingDraft('youtube', 'id', e.target.value)}
-                        placeholder="Enter Video ID..."
-                        className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
-                      />
-                    </div>
-                  </div>
-                  <label className="flex items-center gap-2 text-xs text-[#1F2937] font-semibold cursor-pointer select-none mt-1">
-                    <input
-                      type="checkbox"
-                      checked={publishingDraft?.youtube?.boosted || false}
-                      onChange={(e) => updatePublishingDraft('youtube', 'boosted', e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-300 text-[#109FC6] focus:ring-[#109FC6] cursor-pointer"
-                    />
-                    <span>Boosted (Paid Promotion)</span>
-                  </label>
-                </div>
-
-                {/* Instagram */}
-                <hr className="border-slate-100 my-1" />
-                <div className="flex flex-col gap-1.5 w-full">
-                  <div className="grid grid-cols-2 gap-4 w-full">
-                    <div className="flex flex-col gap-1 w-full">
-                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                        Instagram URL
-                      </label>
-                      <input
-                        type="url"
-                        value={publishingDraft?.instagram?.url || ''}
-                        onChange={(e) => updatePublishingDraft('instagram', 'url', e.target.value)}
-                        placeholder="Paste Instagram URL..."
-                        className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1 w-full">
-                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                        Instagram Post ID
-                      </label>
-                      <input
-                        type="text"
-                        value={publishingDraft?.instagram?.id || ''}
-                        onChange={(e) => updatePublishingDraft('instagram', 'id', e.target.value)}
-                        placeholder="Enter Post ID..."
-                        className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
-                      />
-                    </div>
-                  </div>
-                  <label className="flex items-center gap-2 text-xs text-[#1F2937] font-semibold cursor-pointer select-none mt-1">
-                    <input
-                      type="checkbox"
-                      checked={publishingDraft?.instagram?.boosted || false}
-                      onChange={(e) => updatePublishingDraft('instagram', 'boosted', e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-300 text-[#109FC6] focus:ring-[#109FC6] cursor-pointer"
-                    />
-                    <span>Boosted (Paid Promotion)</span>
-                  </label>
-                </div>
-
-                {/* TikTok */}
-                <hr className="border-slate-100 my-1" />
-                <div className="flex flex-col gap-1.5 w-full">
-                  <div className="grid grid-cols-2 gap-4 w-full">
-                    <div className="flex flex-col gap-1 w-full">
-                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                        TikTok URL
-                      </label>
-                      <input
-                        type="url"
-                        value={publishingDraft?.tiktok?.url || ''}
-                        onChange={(e) => updatePublishingDraft('tiktok', 'url', e.target.value)}
-                        placeholder="Paste TikTok URL..."
-                        className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1 w-full">
-                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                        TikTok Video ID
-                      </label>
-                      <input
-                        type="text"
-                        value={publishingDraft?.tiktok?.id || ''}
-                        onChange={(e) => updatePublishingDraft('tiktok', 'id', e.target.value)}
-                        placeholder="Enter Video ID..."
-                        className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
-                      />
-                    </div>
-                  </div>
-                  <label className="flex items-center gap-2 text-xs text-[#1F2937] font-semibold cursor-pointer select-none mt-1">
-                    <input
-                      type="checkbox"
-                      checked={publishingDraft?.tiktok?.boosted || false}
-                      onChange={(e) => updatePublishingDraft('tiktok', 'boosted', e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-300 text-[#109FC6] focus:ring-[#109FC6] cursor-pointer"
-                    />
-                    <span>Boosted (Paid Promotion)</span>
-                  </label>
-                </div>
-
-                {/* LinkedIn */}
-                <hr className="border-slate-100 my-1" />
-                <div className="flex flex-col gap-1.5 w-full">
-                  <div className="grid grid-cols-2 gap-4 w-full">
-                    <div className="flex flex-col gap-1 w-full">
-                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                        LinkedIn URL
-                      </label>
-                      <input
-                        type="url"
-                        value={publishingDraft?.linkedin?.url || ''}
-                        onChange={(e) => updatePublishingDraft('linkedin', 'url', e.target.value)}
-                        placeholder="Paste LinkedIn URL..."
-                        className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1 w-full">
-                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                        LinkedIn Post ID
-                      </label>
-                      <input
-                        type="text"
-                        value={publishingDraft?.linkedin?.id || ''}
-                        onChange={(e) => updatePublishingDraft('linkedin', 'id', e.target.value)}
-                        placeholder="Enter Post ID..."
-                        className="dash-input px-3 py-2.5 rounded-xl text-xs w-full border border-slate-200 bg-white focus:ring-1 focus:ring-[#109FC6]"
-                      />
-                    </div>
-                  </div>
-                  <label className="flex items-center gap-2 text-xs text-[#1F2937] font-semibold cursor-pointer select-none mt-1">
-                    <input
-                      type="checkbox"
-                      checked={publishingDraft?.linkedin?.boosted || false}
-                      onChange={(e) => updatePublishingDraft('linkedin', 'boosted', e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-300 text-[#109FC6] focus:ring-[#109FC6] cursor-pointer"
-                    />
-                    <span>Boosted (Paid Promotion)</span>
-                  </label>
-                </div>
-
+                          {boostChecked && (
+                            <div className="flex flex-col gap-2 rounded-lg bg-[#CCE9F1]/25 border border-[#CCE9F1] p-3">
+                              <span className="text-[10px] font-bold text-[#023A51] uppercase tracking-wider">
+                                Ad IDs {cleanAdIds(adIds).length > 0 && `(${cleanAdIds(adIds).length})`}
+                              </span>
+                              {adIds.length === 0 && (
+                                <span className="text-[11px] text-slate-500">No Ad IDs yet. Add one for each boosted ad.</span>
+                              )}
+                              {adIds.map((adId, index) => (
+                                <div key={index} className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white focus-within:border-[#109FC6] focus-within:ring-2 focus-within:ring-[#109FC6]/20 transition">
+                                  <input
+                                    type="text"
+                                    value={adId}
+                                    onChange={(e) => updateDraftAdIds(p.key, ids => ids.map((v, i) => (i === index ? e.target.value : v)))}
+                                    placeholder="Enter Ad ID..."
+                                    aria-label={`${p.label} Ad ID ${index + 1}`}
+                                    className="flex-1 min-w-0 bg-transparent px-3 py-2 text-xs text-[#023A51] placeholder-slate-400 focus:outline-none"
+                                  />
+                                  <CopyButton value={adId} label="Copy Ad ID" />
+                                  <button
+                                    type="button"
+                                    onClick={() => updateDraftAdIds(p.key, ids => ids.filter((_, i) => i !== index))}
+                                    title="Remove Ad ID"
+                                    aria-label="Remove Ad ID"
+                                    className="p-1.5 mr-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer shrink-0"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                              <button
+                                type="button"
+                                onClick={() => updateDraftAdIds(p.key, ids => [...ids, ''])}
+                                className="self-start flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-[#109FC6]/60 text-[#109FC6] hover:bg-white text-[10px] font-bold uppercase tracking-wide transition cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" />
+                                Add Ad ID
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
               </div>
 
-              {/* Footer */}
-              <div className="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-3 shrink-0">
+              {/* Footer (stays fixed while the body scrolls) */}
+              <div className="px-6 py-4 border-t border-slate-200 bg-white flex items-center justify-end gap-3 shrink-0">
                 {publishingSaveError && (
                   <span role="alert" className="flex-1 min-w-0 text-[11px] font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
                     Save failed: {publishingSaveError}
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={closePublishingModal}
+                  disabled={isSavingPublishing}
+                  className="px-4 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-bold uppercase tracking-wider rounded-xl transition cursor-pointer shrink-0 disabled:opacity-60"
+                >
+                  Cancel
+                </button>
                 <button
                   type="button"
                   onClick={handleSavePublishing}
